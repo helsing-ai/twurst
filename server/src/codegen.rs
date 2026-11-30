@@ -106,9 +106,16 @@ impl ContentType {
         let content_type = headers
             .get(CONTENT_TYPE)
             .ok_or_else(|| TwirpError::malformed("No content-type header"))?;
-        if content_type == APPLICATION_PROTOBUF {
+        // Like twirp-go, ignore the parameters (e.g. "; charset=utf-8") and the ASCII case
+        let media_type = content_type
+            .as_bytes()
+            .split(|b| *b == b';')
+            .next()
+            .unwrap_or_default()
+            .trim_ascii();
+        if media_type.eq_ignore_ascii_case(APPLICATION_PROTOBUF.as_bytes()) {
             Ok(ContentType::Protobuf)
-        } else if content_type == APPLICATION_JSON {
+        } else if media_type.eq_ignore_ascii_case(APPLICATION_JSON.as_bytes()) {
             Ok(ContentType::Json)
         } else {
             Err(TwirpError::malformed(format!(
@@ -577,6 +584,39 @@ mod tests {
             response.into_body().collect().await.unwrap().to_bytes(),
             b"{\"code\":\"malformed\",\"msg\":\"No content-type header\"}".as_slice()
         );
+    }
+
+    #[tokio::test]
+    async fn test_content_type_with_parameters_or_other_case() {
+        let router = TwirpRouter::new(())
+            .route(
+                "/package.MyService/MyMethod",
+                |(), request: MyMessage, _, _| async move { Ok(request) },
+            )
+            .build();
+        let mut service = router.into_service();
+        for (content_type, body, response_content_type) in [
+            ("application/json; charset=utf-8", "{}", APPLICATION_JSON),
+            ("Application/JSON", "{}", APPLICATION_JSON),
+            ("APPLICATION/PROTOBUF", "", APPLICATION_PROTOBUF),
+        ] {
+            let response = service
+                .call(
+                    Request::builder()
+                        .method(Method::POST)
+                        .header(CONTENT_TYPE, content_type)
+                        .uri("/package.MyService/MyMethod")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{content_type}");
+            assert_eq!(
+                response.headers().get(CONTENT_TYPE),
+                Some(&response_content_type)
+            );
+        }
     }
 
     #[tokio::test]

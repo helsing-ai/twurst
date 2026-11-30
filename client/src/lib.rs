@@ -266,8 +266,14 @@ impl<S: TwirpHttpService> TwirpHttpClient<S> {
 
         // Success
         let content_type = response.headers().get(CONTENT_TYPE).cloned();
+        // Ignore the parameters (e.g. "; charset=utf-8") and the ASCII case
+        let media_type = content_type
+            .as_ref()
+            .and_then(|v| v.as_bytes().split(|b| *b == b';').next())
+            .unwrap_or_default()
+            .trim_ascii();
         let body = response.into_body();
-        if content_type == Some(APPLICATION_PROTOBUF) {
+        if media_type.eq_ignore_ascii_case(APPLICATION_PROTOBUF.as_bytes()) {
             T::decode(body.aggregate()).map_err(|e| {
                 TwirpError::wrap(
                     TwirpErrorCode::Malformed,
@@ -275,7 +281,7 @@ impl<S: TwirpHttpService> TwirpHttpClient<S> {
                     e,
                 )
             })
-        } else if content_type == Some(APPLICATION_JSON) {
+        } else if media_type.eq_ignore_ascii_case(APPLICATION_JSON.as_bytes()) {
             json_decode(&body.to_bytes())
         } else if let Some(content_type) = content_type {
             Err(TwirpError::malformed(format!(
@@ -1086,6 +1092,31 @@ mod tests {
             response_error,
             TwirpError::malformed("Unsupported response content-type: foo/bar")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn content_type_with_parameters_or_other_case_response() -> Result<(), Box<dyn Error>> {
+        for content_type in ["application/json; charset=utf-8", "Application/JSON"] {
+            let service = service_fn(move |_: Request<TwirpRequestBody>| async move {
+                Ok::<_, TwirpError>(
+                    Response::builder()
+                        .header(CONTENT_TYPE, content_type)
+                        .body("\"1970-01-01T00:00:10Z\"".to_string())
+                        .unwrap(),
+                )
+            });
+            let response: Timestamp = TwirpHttpClient::new(service)
+                .call("/foo", &Timestamp::default())
+                .await?;
+            assert_eq!(
+                response,
+                Timestamp {
+                    seconds: 10,
+                    nanos: 0
+                }
+            );
+        }
         Ok(())
     }
 
