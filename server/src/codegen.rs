@@ -10,13 +10,15 @@ use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 pub use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::post;
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, LengthLimitError};
 #[cfg(feature = "grpc")]
 use pin_project_lite::pin_project;
 use prost_reflect::bytes::{Bytes, BytesMut};
 use prost_reflect::{DeserializeOptions, DynamicMessage, ReflectMessage};
 use serde::Serialize;
+use std::error::Error;
 use std::future::Future;
+use std::io;
 #[cfg(feature = "grpc")]
 use std::pin::Pin;
 #[cfg(feature = "grpc")]
@@ -126,14 +128,42 @@ impl ContentType {
     }
 }
 
+/// Picks the Twirp code for a failure to read the request body, from the error and its sources.
+fn body_error_code(error: &(dyn Error + 'static)) -> TwirpErrorCode {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        // The body is over `DefaultBodyLimit` (or an outer body limit layer)
+        if error.is::<LengthLimitError>() {
+            return TwirpErrorCode::Malformed;
+        }
+        if let Some(error) = error.downcast_ref::<io::Error>() {
+            match error.kind() {
+                io::ErrorKind::TimedOut => return TwirpErrorCode::DeadlineExceeded,
+                // The client went away before it sent the whole body
+                io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::UnexpectedEof => return TwirpErrorCode::Canceled,
+                _ => (),
+            }
+            if let Some(inner) = error.get_ref() {
+                current = Some(inner);
+                continue;
+            }
+        }
+        current = error.source();
+    }
+    TwirpErrorCode::Internal
+}
+
 async fn parse_request<I: ReflectMessage + Default>(
     content_type: ContentType,
     body: Body,
 ) -> Result<I, TwirpError> {
     let body = body.collect().await.map_err(|e| {
         TwirpError::wrap(
-            TwirpErrorCode::Internal,
-            "Failed to read the request body",
+            body_error_code(&e),
+            format!("Failed to read the request body: {e}"),
             e,
         )
     })?;
@@ -757,6 +787,63 @@ mod tests {
         assert_eq!(
             response.into_body().collect().await.unwrap().to_bytes(),
             b"{\"code\":\"malformed\",\"msg\":\"Unsupported content type: foo/bar\"}".as_slice()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_body_over_limit() {
+        let router = TwirpRouter::new(())
+            .route(
+                "/package.MyService/MyMethod",
+                |(), request: MyMessage, _, _| async move { Ok(request) },
+            )
+            .build()
+            .layer(axum::extract::DefaultBodyLimit::max(1));
+        let response = router
+            .into_service()
+            .call(
+                Request::builder()
+                    .method(Method::POST)
+                    .header(CONTENT_TYPE, APPLICATION_JSON)
+                    .uri("/package.MyService/MyMethod")
+                    .body(Body::from(b"{}".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            b"{\"code\":\"malformed\",\"msg\":\"Failed to read the request body: length limit exceeded\"}".as_slice()
+        );
+    }
+
+    #[test]
+    fn test_body_error_code() {
+        let io_error = |kind| axum::Error::new(io::Error::new(kind, "read failed"));
+        assert_eq!(
+            body_error_code(&io_error(io::ErrorKind::ConnectionReset)),
+            TwirpErrorCode::Canceled
+        );
+        assert_eq!(
+            body_error_code(&io_error(io::ErrorKind::UnexpectedEof)),
+            TwirpErrorCode::Canceled
+        );
+        assert_eq!(
+            body_error_code(&io_error(io::ErrorKind::TimedOut)),
+            TwirpErrorCode::DeadlineExceeded
+        );
+        // An io::Error can carry the real cause as its inner error
+        assert_eq!(
+            body_error_code(&axum::Error::new(io::Error::other(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "read failed"
+            )))),
+            TwirpErrorCode::Canceled
+        );
+        assert_eq!(
+            body_error_code(&io_error(io::ErrorKind::Other)),
+            TwirpErrorCode::Internal
         );
     }
 
