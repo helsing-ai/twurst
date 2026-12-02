@@ -6,7 +6,7 @@
 )]
 #![cfg_attr(docsrs, feature(doc_auto_cfg))]
 
-use self::proto_path_map::ProtoPathMap;
+use self::proto_path_map::{ProtoPathMap, service_fq_name};
 use prettyplease::unparse;
 use proc_macro2::TokenStream;
 pub use prost_build as prost;
@@ -328,15 +328,13 @@ struct TwirpServiceGenerator {
 
 impl ServiceGenerator for TwirpServiceGenerator {
     fn generate(&mut self, service: Service, buf: &mut String) {
-        let mut service_matches = self
+        let mut extractors = self
             .matched_request_extractors
             .service_matches(&service)
-            .peekable();
-        let extractors = if service_matches.peek().is_some() {
-            service_matches.collect::<Vec<_>>()
-        } else {
-            self.default_request_extractors.iter().collect()
-        };
+            .collect::<Vec<_>>();
+        if extractors.is_empty() {
+            extractors = self.default_request_extractors.iter().collect();
+        }
 
         let extractor_names = extractors
             .iter()
@@ -347,16 +345,8 @@ impl ServiceGenerator for TwirpServiceGenerator {
             .map(|(_, t)| t.parse().unwrap())
             .collect::<Vec<TokenStream>>();
 
-        let route = |method: &Method| {
-            if service.package.is_empty() {
-                format!("/{}/{}", service.proto_name, method.proto_name)
-            } else {
-                format!(
-                    "/{}.{}/{}",
-                    service.package, service.proto_name, method.proto_name
-                )
-            }
-        };
+        let service_fq_name = service_fq_name(&service);
+        let route = |method: &Method| format!("/{service_fq_name}/{}", method.proto_name);
 
         let mut output = TokenStream::new();
         if self.client {
@@ -418,7 +408,7 @@ impl ServiceGenerator for TwirpServiceGenerator {
                     let method_docs = quote_comments(&method.comments);
                     let request_param = if method.client_streaming {
                         quote! {
-                            impl ::twurst_server::codegen::Stream<Item=Result<#input_type,::twurst_client::TwirpError>> + Send + 'static
+                            impl ::twurst_server::codegen::Stream<Item=Result<#input_type,::twurst_server::TwirpError>> + Send + 'static
                         }
                     } else {
                         input_type
@@ -440,6 +430,24 @@ impl ServiceGenerator for TwirpServiceGenerator {
                 })
                 .collect::<Vec<_>>();
 
+            let (parts_param, state_param) = if extractors.is_empty() {
+                (
+                    quote! { _: ::twurst_server::codegen::RequestParts },
+                    quote! { _: S },
+                )
+            } else {
+                (
+                    quote! { mut parts: ::twurst_server::codegen::RequestParts },
+                    quote! { state: S },
+                )
+            };
+            // The error branch is unreachable for extractors with an infallible rejection like HeaderMap
+            let extractor_args = |state: TokenStream| {
+                quote! {
+                    #(, match <#extractor_types as ::twurst_server::codegen::FromRequestParts<_>>::from_request_parts(&mut parts, #state).await { Ok(r) => r, #[allow(unreachable_code)] Err(e) => { return Err(::twurst_server::codegen::twirp_error_from_response(e).await) } })*
+                }
+            };
+
             let router_route_tokens = service
                 .methods
                 .iter()
@@ -451,23 +459,11 @@ impl ServiceGenerator for TwirpServiceGenerator {
                     if method.client_streaming || method.server_streaming {
                         quote! { .route_streaming(#route) }
                     } else {
-                        let (parts_param, state_param) = if extractors.is_empty() {
-                            (
-                                quote! { _: ::twurst_server::codegen::RequestParts },
-                                quote! { _: S },
-                            )
-                        } else {
-                            (
-                                quote! { mut parts: ::twurst_server::codegen::RequestParts },
-                                quote! { state: S },
-                            )
-                        };
-
-                        // The error branch is unreachable for extractors with an infallible rejection like HeaderMap
+                        let extractor_args = extractor_args(quote! { &state });
                         quote! {
                             .route(#route, |service: ::std::sync::Arc<Self>, request: #input_type, #parts_param, #state_param| {
                                 async move {
-                                    service.#method_ident(request #(, match <#extractor_types as ::twurst_server::codegen::FromRequestParts<_>>::from_request_parts(&mut parts, &state).await { Ok(r) => r, #[allow(unreachable_code)] Err(e) => { return Err(::twurst_server::codegen::twirp_error_from_response(e).await) } })*).await
+                                    service.#method_ident(request #extractor_args).await
                                 }
                             })
                         }
@@ -475,7 +471,7 @@ impl ServiceGenerator for TwirpServiceGenerator {
                 })
                 .collect::<Vec<_>>();
 
-            let grpc_router_tokens = if self.grpc {
+            let grpc_router_tokens = self.grpc.then(|| {
                 let grpc_route_tokens = service
                     .methods
                     .iter()
@@ -495,15 +491,10 @@ impl ServiceGenerator for TwirpServiceGenerator {
                         } else {
                             input_type
                         };
-                        let parts_param = if extractors.is_empty() {
-                            quote! { _: ::twurst_server::codegen::RequestParts }
-                        } else {
-                            quote! { mut parts: ::twurst_server::codegen::RequestParts }
-                        };
-                        // The error branch is unreachable for extractors with an infallible rejection like HeaderMap
+                        let extractor_args = extractor_args(quote! { &() });
                         let service_call = quote! {
-                                service.#method_ident(request #(, match <#extractor_types as ::twurst_server::codegen::FromRequestParts<_>>::from_request_parts(&mut parts, &()).await { Ok(r) => r, #[allow(unreachable_code)] Err(e) => { return Err(::twurst_server::codegen::twirp_error_from_response(e).await) } })*).await
-                            };
+                            service.#method_ident(request #extractor_args).await
+                        };
                         let service_call = if method.server_streaming {
                             quote! { Ok(Box::into_pin(#service_call?)) }
                         } else {
@@ -519,16 +510,14 @@ impl ServiceGenerator for TwirpServiceGenerator {
                     })
                     .collect::<Vec<_>>();
 
-                Some(quote! {
+                quote! {
                     fn into_grpc_router(self) -> ::twurst_server::codegen::Router where Self: Sized + Send + Sync + 'static {
                         ::twurst_server::codegen::GrpcRouter::new(::std::sync::Arc::new(self))
                         #(#grpc_route_tokens)*
                         .build()
                     }
-                })
-            } else {
-                None
-            };
+                }
+            });
 
             output.extend(quote! {
                 #(#service_docs)*

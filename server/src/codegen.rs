@@ -13,9 +13,7 @@ use axum::routing::post;
 use http_body_util::{BodyExt, LengthLimitError};
 #[cfg(feature = "grpc")]
 use pin_project_lite::pin_project;
-use prost_reflect::bytes::{Bytes, BytesMut};
 use prost_reflect::{DeserializeOptions, DynamicMessage, ReflectMessage};
-use serde::Serialize;
 use std::error::Error;
 use std::future::Future;
 use std::io;
@@ -175,7 +173,7 @@ async fn parse_request<I: ReflectMessage + Default>(
                 e,
             )
         }),
-        ContentType::Json => json_decode(&body.to_bytes()), // TODO: avoid to_bytes?
+        ContentType::Json => json_decode(&body.to_bytes()),
     }
 }
 
@@ -184,17 +182,7 @@ fn serialize_response<O: ReflectMessage>(
     response: O,
 ) -> Result<Response, TwirpError> {
     let (content_type, body) = match content_type {
-        ContentType::Protobuf => {
-            let mut buffer = BytesMut::with_capacity(response.encoded_len());
-            response.encode(&mut buffer).map_err(|e| {
-                TwirpError::wrap(
-                    TwirpErrorCode::Internal,
-                    format!("Failed to serialize to protobuf: {e}"),
-                    e,
-                )
-            })?;
-            (APPLICATION_PROTOBUF, buffer.into())
-        }
+        ContentType::Protobuf => (APPLICATION_PROTOBUF, response.encode_to_vec()),
         ContentType::Json => (APPLICATION_JSON, json_encode(&response)?),
     };
     Response::builder()
@@ -206,16 +194,11 @@ fn serialize_response<O: ReflectMessage>(
         })
 }
 
-fn json_encode<T: ReflectMessage>(message: &T) -> Result<Bytes, TwirpError> {
-    let mut serializer = serde_json::Serializer::new(Vec::new());
-    message
-        .transcode_to_dynamic()
-        .serialize(&mut serializer)
-        .map_err(|e| {
-            error!("Failed to serialize the JSON response: {e}");
-            TwirpError::internal("Failed to build the response")
-        })?;
-    Ok(serializer.into_inner().into())
+fn json_encode(message: &impl ReflectMessage) -> Result<Vec<u8>, TwirpError> {
+    serde_json::to_vec(&message.transcode_to_dynamic()).map_err(|e| {
+        error!("Failed to serialize the JSON response: {e}");
+        TwirpError::internal("Failed to build the response")
+    })
 }
 
 fn json_decode<T: ReflectMessage + Default>(message: &[u8]) -> Result<T, TwirpError> {
@@ -276,10 +259,9 @@ impl<S: Clone + Send + Sync + 'static> GrpcRouter<S> {
         self.router = self.router.route(
             path,
             post(move |request: Request| async move {
-                let method = GrpcService { service, callback };
-                let codec = tonic_prost::ProstCodec::default();
-                let mut grpc = tonic::server::Grpc::new(codec);
-                grpc.unary(method, request).await
+                tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(GrpcService { service, callback }, request)
+                    .await
             }),
         );
         self
@@ -300,10 +282,9 @@ impl<S: Clone + Send + Sync + 'static> GrpcRouter<S> {
         self.router = self.router.route(
             path,
             post(move |request: Request| async move {
-                let method = GrpcService { service, callback };
-                let codec = tonic_prost::ProstCodec::default();
-                let mut grpc = tonic::server::Grpc::new(codec);
-                grpc.server_streaming(method, request).await
+                tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .server_streaming(GrpcService { service, callback }, request)
+                    .await
             }),
         );
         self
@@ -323,10 +304,9 @@ impl<S: Clone + Send + Sync + 'static> GrpcRouter<S> {
         self.router = self.router.route(
             path,
             post(move |request: Request| async move {
-                let method = GrpcService { service, callback };
-                let codec = tonic_prost::ProstCodec::default();
-                let mut grpc = tonic::server::Grpc::new(codec);
-                grpc.client_streaming(method, request).await
+                tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .client_streaming(GrpcService { service, callback }, request)
+                    .await
             }),
         );
         self
@@ -347,10 +327,9 @@ impl<S: Clone + Send + Sync + 'static> GrpcRouter<S> {
         self.router = self.router.route(
             path,
             post(move |request: Request| async move {
-                let method = GrpcService { service, callback };
-                let codec = tonic_prost::ProstCodec::default();
-                let mut grpc = tonic::server::Grpc::new(codec);
-                grpc.streaming(method, request).await
+                tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .streaming(GrpcService { service, callback }, request)
+                    .await
             }),
         );
         self

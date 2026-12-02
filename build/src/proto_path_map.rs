@@ -20,7 +20,7 @@ impl<T> ProtoPathMap<T> {
         &self,
         service: &Service,
     ) -> impl Iterator<Item = &T> + use<'_, T> {
-        self.fq_path_matches(&format!(".{}.{}", service.package, service.proto_name))
+        self.fq_path_matches(&format!(".{}", service_fq_name(service)))
     }
 
     /// Returns a iterator over all the values matching the given fully-qualified proto path
@@ -30,6 +30,15 @@ impl<T> ProtoPathMap<T> {
             .iter()
             .filter(move |(matcher, _)| sub_path_iter(&fq_path).any(|p| p == matcher))
             .map(|(_, value)| value)
+    }
+}
+
+/// Returns the fully-qualified name of the service, without leading dot
+pub(crate) fn service_fq_name(service: &Service) -> String {
+    if service.package.is_empty() {
+        service.proto_name.clone()
+    } else {
+        format!("{}.{}", service.package, service.proto_name)
     }
 }
 
