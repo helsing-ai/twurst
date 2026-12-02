@@ -10,9 +10,8 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::BodyExt;
-use prost_reflect::bytes::{Buf, Bytes, BytesMut};
+use prost_reflect::bytes::{Buf, Bytes};
 use prost_reflect::{DeserializeOptions, DynamicMessage, ReflectMessage};
-use serde::Serialize;
 use std::convert::Infallible;
 use std::error::Error;
 use std::future::poll_fn;
@@ -211,9 +210,10 @@ impl<S: TwirpHttpService> TwirpHttpClient<S> {
         path: &'a str,
         request: &'a I,
     ) -> TwirpCallBuilder<'a, S, I> {
-        let uri = match &self.base_url {
-            Some(base) => format!("{base}{path}"),
-            None => path.to_string(),
+        let uri = if let Some(base) = &self.base_url {
+            format!("{base}{path}")
+        } else {
+            path.to_owned()
         };
         TwirpCallBuilder {
             client: self,
@@ -223,19 +223,12 @@ impl<S: TwirpHttpService> TwirpHttpClient<S> {
     }
 
     fn encode_body<T: ReflectMessage>(&self, message: &T) -> Result<TwirpRequestBody, TwirpError> {
-        if self.use_json {
-            Ok(json_encode(message)?.into())
+        Ok(if self.use_json {
+            json_encode(message)?
         } else {
-            let mut buffer = BytesMut::with_capacity(message.encoded_len());
-            message.encode(&mut buffer).map_err(|e| {
-                TwirpError::wrap(
-                    TwirpErrorCode::Internal,
-                    format!("Failed to serialize to protobuf: {e}"),
-                    e,
-                )
-            })?;
-            Ok(Bytes::from(buffer).into())
+            message.encode_to_vec()
         }
+        .into())
     }
 
     fn content_type(&self) -> HeaderValue {
@@ -257,22 +250,19 @@ impl<S: TwirpHttpService> TwirpHttpClient<S> {
             .collect()
             .await
             .map_err(|e| wrap_transport_error(format!("Failed to load response body: {e}"), e))?;
-        let response = Response::from_parts(parts, body);
 
         // Error
-        if response.status() != StatusCode::OK {
-            return Err(response.map(|b| b.to_bytes()).into());
+        if parts.status != StatusCode::OK {
+            return Err(Response::from_parts(parts, body.to_bytes()).into());
         }
 
         // Success
-        let content_type = response.headers().get(CONTENT_TYPE).cloned();
+        let content_type = parts.headers.get(CONTENT_TYPE);
         // Ignore the parameters (e.g. "; charset=utf-8") and the ASCII case
         let media_type = content_type
-            .as_ref()
             .and_then(|v| v.as_bytes().split(|b| *b == b';').next())
             .unwrap_or_default()
             .trim_ascii();
-        let body = response.into_body();
         if media_type.eq_ignore_ascii_case(APPLICATION_PROTOBUF.as_bytes()) {
             T::decode(body.aggregate()).map_err(|e| {
                 TwirpError::wrap(
@@ -419,6 +409,13 @@ impl From<Bytes> for TwirpRequestBody {
     }
 }
 
+impl From<Vec<u8>> for TwirpRequestBody {
+    #[inline]
+    fn from(body: Vec<u8>) -> Self {
+        Bytes::from(body).into()
+    }
+}
+
 impl From<TwirpRequestBody> for Bytes {
     #[inline]
     fn from(body: TwirpRequestBody) -> Self {
@@ -454,19 +451,14 @@ impl Body for TwirpRequestBody {
     }
 }
 
-fn json_encode<T: ReflectMessage>(message: &T) -> Result<Bytes, TwirpError> {
-    let mut serializer = serde_json::Serializer::new(Vec::new());
-    message
-        .transcode_to_dynamic()
-        .serialize(&mut serializer)
-        .map_err(|e| {
-            TwirpError::wrap(
-                TwirpErrorCode::Malformed,
-                format!("Failed to serialize request to JSON: {e}"),
-                e,
-            )
-        })?;
-    Ok(serializer.into_inner().into())
+fn json_encode(message: &impl ReflectMessage) -> Result<Vec<u8>, TwirpError> {
+    serde_json::to_vec(&message.transcode_to_dynamic()).map_err(|e| {
+        TwirpError::wrap(
+            TwirpErrorCode::Malformed,
+            format!("Failed to serialize request to JSON: {e}"),
+            e,
+        )
+    })
 }
 
 fn json_decode<T: ReflectMessage + Default>(message: &[u8]) -> Result<T, TwirpError> {
