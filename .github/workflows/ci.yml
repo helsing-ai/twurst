@@ -42,8 +42,6 @@ jobs:
         working-directory: error
       - run: cargo clippy --all-targets -- -D warnings -D clippy::all
         working-directory: client
-      - run: cargo clippy --all-targets --features reqwest-012 -- -D warnings -D clippy::all
-        working-directory: client
       - run: cargo clippy --all-targets --features reqwest-013 -- -D warnings -D clippy::all
         working-directory: client
       - run: cargo clippy --all-targets -- -D warnings -D clippy::all
@@ -68,8 +66,6 @@ jobs:
       - run: cargo test
         working-directory: error
       - run: cargo test
-        working-directory: client
-      - run: cargo test --features reqwest-012
         working-directory: client
       - run: cargo test --features reqwest-013
         working-directory: client
