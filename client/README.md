@@ -80,7 +80,6 @@ fn main() {
 ```
 
 ## Cargo features
-- `reqwest-012` allows to use [`reqwest` 0.12](https://docs.rs/reqwest/0.12/) HTTP implementation.
 - `reqwest-013` allows to use [`reqwest` 0.13](https://docs.rs/reqwest/0.13/) HTTP implementation.
 
 ## License

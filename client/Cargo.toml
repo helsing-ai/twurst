@@ -12,7 +12,6 @@ rust-version.workspace = true
 
 [features]
 # Think to synchronize the README with this list
-reqwest-012 = ["dep:reqwest-012"]
 reqwest-013 = ["dep:reqwest-013"]
 
 [dependencies]
@@ -21,7 +20,6 @@ http-body.workspace = true
 http-body-util.workspace = true
 twurst-error = { workspace = true, features = ["http"] }
 prost-reflect = { workspace = true, features = ["derive", "serde"] }
-reqwest-012 = { workspace = true, optional = true }
 reqwest-013 = { workspace = true, optional = true }
 serde_json.workspace = true
 serde.workspace = true
