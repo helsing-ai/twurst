@@ -328,12 +328,6 @@ impl<'a, S: TwirpHttpService, I: ReflectMessage> TwirpCallBuilder<'a, S, I> {
             request,
             mut builder,
         } = self;
-        // We ensure that the service is ready
-        client
-            .service
-            .ready()
-            .await
-            .map_err(|e| wrap_transport_error(format!("Service is not ready: {e}"), e))?;
         let body = client.encode_body(request)?;
         // Force-set Content-Type after any user-supplied headers so the framework value wins.
         if let Some(headers) = builder.headers_mut() {
@@ -346,34 +340,43 @@ impl<'a, S: TwirpHttpService, I: ReflectMessage> TwirpCallBuilder<'a, S, I> {
                 e,
             )
         })?;
-        let response = client.service.call(http_request).await.map_err(|e| {
-            wrap_transport_error(format!("Transport error during the request: {e}"), e)
-        })?;
+        let response = {
+            let mut service = client.service.clone();
+            poll_fn(|cx| service.poll_ready(cx))
+                .await
+                .map_err(|e| wrap_transport_error(format!("Service is not ready: {e}"), e))?;
+            service.call(http_request).await.map_err(|e| {
+                wrap_transport_error(format!("Transport error during the request: {e}"), e)
+            })?
+        };
         client.extract_response(response).await
     }
 }
 
 /// A service that can be used to send Twirp requests eg. an HTTP client
 ///
+/// It is an alias for a cloneable [`tower::Service`](Service).
+///
 /// Used by [`TwirpHttpClient`] to handle HTTP.
-#[trait_variant::make(Send)]
-pub trait TwirpHttpService: 'static {
-    type ResponseBody: Body<Error: Error + Send + Sync>;
-    type Error: Error + Send + Sync + 'static;
-
-    async fn ready(&self) -> Result<(), Self::Error>;
-
-    async fn call(
-        &self,
-        request: Request<TwirpRequestBody>,
-    ) -> Result<Response<Self::ResponseBody>, Self::Error>;
+pub trait TwirpHttpService:
+    Service<
+        Request<TwirpRequestBody>,
+        Response = Response<<Self as TwirpHttpService>::ResponseBody>,
+        Error: Error + Send + Sync + 'static,
+        Future: Send,
+    > + Clone
+    + Send
+    + Sync
+    + 'static
+{
+    type ResponseBody: Body<Error: Error + Send + Sync + 'static>;
 }
 
 impl<
     S: Service<
             Request<TwirpRequestBody>,
-            Error: Error + Send + Sync + 'static,
             Response = Response<RespBody>,
+            Error: Error + Send + Sync + 'static,
             Future: Send,
         > + Clone
         + Send
@@ -383,18 +386,6 @@ impl<
 > TwirpHttpService for S
 {
     type ResponseBody = RespBody;
-    type Error = S::Error;
-
-    async fn ready(&self) -> Result<(), Self::Error> {
-        poll_fn(|cx| Service::poll_ready(&mut self.clone(), cx)).await
-    }
-
-    async fn call(
-        &self,
-        request: Request<TwirpRequestBody>,
-    ) -> Result<Response<RespBody>, S::Error> {
-        Service::call(&mut self.clone(), request).await
-    }
 }
 
 /// Request body for Twirp requests.
@@ -681,7 +672,7 @@ mod tests {
     use prost_reflect::prost_types::Timestamp;
     use std::future::Ready;
     use std::task::{Context, Poll};
-    use tower::service_fn;
+    use tower::{BoxError, ServiceBuilder, service_fn};
 
     const FILE_DESCRIPTOR_SET_BYTES: &[u8] = &[
         10, 107, 10, 21, 101, 120, 97, 109, 112, 108, 101, 95, 115, 101, 114, 118, 105, 99, 101,
@@ -720,12 +711,50 @@ mod tests {
         let client = TwirpHttpClient::new(NotReadyService);
         assert_eq!(
             client
-                .call::<_, Timestamp>("", &Timestamp::default())
+                .call::<_, Timestamp>("/foo", &Timestamp::default())
                 .await
                 .unwrap_err()
                 .to_string(),
             "Twirp internal error: Service is not ready: Twirp internal error: foo"
         );
+        Ok(())
+    }
+
+    fn empty_response_service() -> impl TwirpHttpService {
+        service_fn(|_: Request<TwirpRequestBody>| async {
+            Ok::<_, TwirpError>(
+                Response::builder()
+                    .header(CONTENT_TYPE, APPLICATION_PROTOBUF)
+                    .body(String::new())
+                    .unwrap(),
+            )
+        })
+    }
+
+    #[tokio::test]
+    async fn concurrency_limited_service() -> Result<(), Box<dyn Error>> {
+        let client = TwirpHttpClient::new(
+            ServiceBuilder::new()
+                .concurrency_limit(1)
+                .service(empty_response_service()),
+        );
+        client
+            .call::<_, Timestamp>("/foo", &Timestamp::default())
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn buffered_service() -> Result<(), Box<dyn Error>> {
+        let client = TwirpHttpClient::new(
+            ServiceBuilder::new()
+                .map_err(|e: BoxError| TwirpError::internal(e.to_string()))
+                .buffer(1)
+                .service(empty_response_service()),
+        );
+        client
+            .call::<_, Timestamp>("/foo", &Timestamp::default())
+            .await?;
         Ok(())
     }
 

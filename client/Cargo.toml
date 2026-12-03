@@ -4,7 +4,7 @@ description = "Twirp client related code"
 keywords = ["Twirp"]
 repository = "https://github.com/helsing-ai/twurst"
 documentation = "https://docs.rs/twurst-client"
-version = "0.3.5"
+version = "0.4.0-dev"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,11 +26,10 @@ reqwest-013 = { workspace = true, optional = true }
 serde_json.workspace = true
 serde.workspace = true
 tower-service.workspace = true
-trait-variant.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
-tower = { workspace = true, features = ["util"] }
+tower = { workspace = true, features = ["buffer", "limit", "util"] }
 prost.workspace = true
 
 [package.metadata.docs.rs]
