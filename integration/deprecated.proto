@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package deprecated;
+
+service DeprecatedService {
+  option deprecated = true;
+
+  rpc Test(DeprecatedRequest) returns (DeprecatedResponse) {}
+}
+
+message DeprecatedRequest {}
+
+message DeprecatedResponse {}
