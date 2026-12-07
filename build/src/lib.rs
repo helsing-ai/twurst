@@ -383,6 +383,8 @@ impl ServiceGenerator for TwirpServiceGenerator {
                     client: ::twurst_client::TwirpHttpClient<C>,
                 }
 
+                // The client struct is deprecated if the service is
+                #[allow(deprecated)]
                 impl<C: ::twurst_client::TwirpHttpService> #client_name<C> {
                     pub fn new(client: impl Into<::twurst_client::TwirpHttpClient<C>>) -> Self {
                         Self { client: client.into() }

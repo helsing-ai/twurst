@@ -7,6 +7,13 @@ pub mod no_package {
     include!(concat!(env!("OUT_DIR"), "/_.rs"));
 }
 
+/// Generated from `deprecated.proto`, whose service is deprecated.
+/// The generated code itself must not trigger `deprecated` warnings.
+#[deny(deprecated)]
+pub mod deprecated {
+    include!(concat!(env!("OUT_DIR"), "/deprecated.rs"));
+}
+
 /// Generated with a custom `out_dir` and `skip_prost_reflect`, exercising the
 /// code path where callers configure prost-reflect externally.
 pub mod custom_out_dir {
