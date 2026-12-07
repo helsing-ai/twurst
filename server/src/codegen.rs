@@ -850,6 +850,32 @@ mod tests {
 
     #[cfg(feature = "grpc")]
     #[tokio::test]
+    async fn test_grpc_unknown_method() {
+        let router = GrpcRouter::new(())
+            .route(
+                "/package.MyService/MyMethod",
+                |(), request: MyMessage, _| async move { Ok(request) },
+            )
+            .build()
+            .fallback(crate::grpc_fallback);
+        let path = PathAndQuery::from_static("/package.MyService/OtherMethod");
+        let status = Grpc::new(router)
+            .unary::<_, MyMessage, _>(
+                tonic::Request::new(MyMessage {}),
+                path,
+                ProstCodec::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::Unimplemented);
+        assert_eq!(
+            status.message(),
+            "/package.MyService/OtherMethod is not a supported gRPC method"
+        );
+    }
+
+    #[cfg(feature = "grpc")]
+    #[tokio::test]
     async fn test_grpc_request_with_error() {
         let router = GrpcRouter::new(())
             .route(

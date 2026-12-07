@@ -24,8 +24,9 @@ pub async fn twirp_fallback(uri: Uri) -> impl IntoResponse {
 /// Fallback method to be used with a gRPC router
 #[cfg(feature = "grpc")]
 pub async fn grpc_fallback(uri: Uri) -> impl IntoResponse {
+    // gRPC uses UNIMPLEMENTED for a method the server does not have, like tonic does
     tonic::Status::new(
-        tonic::Code::NotFound,
+        tonic::Code::Unimplemented,
         format!("{} is not a supported gRPC method", uri.path()),
     )
     .into_http::<axum::body::Body>()
