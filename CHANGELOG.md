@@ -1,3 +1,16 @@
+## [0.4.0] - 2026-12-09 - error, build, client, server
+
+### Removed
+- Client: the `reqwest-012` feature. Use `reqwest-013` instead.
+
+### Changed
+- Client: `TwirpHttpService` is now an alias for `Service<Request<TwirpRequestBody>> + Clone + Send + Sync + 'static` and cannot be implemented directly anymore. `poll_ready` and `call` are now made on the same service instance, fixing panics with middlewares like `ConcurrencyLimit` or `Buffer`.
+- Client and server: ignore `Content-Type` parameters and case (e.g. `application/json; charset=utf-8`).
+- Build: omit the package from routes of protos without a `package` statement (`/Service/Method` instead of `/.Service/Method`), as required by the Twirp spec.
+- Build: allow deprecation warnings inside the generated impl of deprecated service clients.
+- Server: return a Twirp `malformed` error (instead of `internal`) when the request body cannot be read, e.g. when it exceeds the body size limit.
+- Server: `grpc_fallback` returns `UNIMPLEMENTED` instead of `NOT_FOUND`.
+
 ## [0.3.8] - 2026-11-26 - error, build, client, server
 
 ### Added
